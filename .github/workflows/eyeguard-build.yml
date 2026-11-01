@@ -1,0 +1,49 @@
+name: Eye Guard build
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Pick the newest project zip
+        id: pick
+        run: |
+          best=""; bestv=-1; bestt=0
+          for z in *.zip; do
+            [ -f "$z" ] || continue
+            v=$(unzip -p "$z" app/build.gradle 2>/dev/null | grep -m1 versionCode | grep -o '[0-9]\+' || true)
+            v=${v:-0}
+            t=$(git log -1 --format=%ct -- "$z")
+            echo "$z -> versionCode $v, uploaded $t"
+            if [ "$v" -gt "$bestv" ] || { [ "$v" -eq "$bestv" ] && [ "$t" -gt "$bestt" ]; }; then
+              best="$z"; bestv=$v; bestt=$t
+            fi
+          done
+          if [ -z "$best" ]; then echo "No project zip found"; exit 1; fi
+          echo "Using: $best"
+          unzip -o "$best" -d project
+          ver=$(grep -m1 versionName project/app/build.gradle | sed 's/.*"\(.*\)".*/\1/')
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        working-directory: project
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../EyeGuard.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.pick.outputs.version }}-build${{ github.run_number }}
+          name: Eye Guard v${{ steps.pick.outputs.version }}
+          files: EyeGuard.apk
+          make_latest: true
