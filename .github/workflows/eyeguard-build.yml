@@ -1,5 +1,10 @@
 name: Eye Guard build
-on: [push, workflow_dispatch]
+on:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/eyeguard-build.yml'
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
