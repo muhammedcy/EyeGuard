@@ -23,7 +23,7 @@ except ImportError:  # lets the pure logic be tested without a display
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "Eye Guard"
-VERSION = "1.0"
+VERSION = "1.1"
 
 if IS_WIN:
     import ctypes
@@ -42,6 +42,25 @@ EMERGENCY_S = 10 * 60      # bedtime emergency use
 EMERGENCY_PER_NIGHT = 2
 
 DEFAULT_LAT, DEFAULT_LON = 9.5624, 44.0770   # Hargeisa
+
+# Eye exercises shown during breaks, a new one every 20 seconds
+SHORT_TIPS = [
+    "Look at something at least 6 metres away.",
+    "Blink slowly 10 times.",
+    "Close your eyes and relax them.",
+    "Look up, then down, slowly. Repeat 5 times.",
+    "Look left, then right, slowly. Repeat 5 times.",
+    "Roll your eyes in a slow circle, both ways.",
+    "Focus on your thumb up close, then on something far away. Repeat 5 times.",
+]
+LONG_TIPS = [
+    "Stand up and stretch your neck and shoulders.",
+    "Drink a glass of water.",
+    "Walk around for a few minutes.",
+    "Look out of a window, as far as you can see.",
+    "Close your eyes and breathe slowly.",
+    "Blink slowly 10 times, then look far away.",
+]
 
 # Filter colours as gamma white points (r, g, b multipliers at full strength)
 COLORS = {
@@ -321,6 +340,47 @@ class Win:
         return ((tick - lii.dwTime) & 0xFFFFFFFF) / 1000.0
 
     @staticmethod
+    def watching():
+        """True while a video plays or a window is full screen, even without keyboard or mouse input."""
+        if not IS_WIN:
+            return False
+        try:
+            state = wintypes.ULONG()
+            r = ctypes.windll.powrprof.CallNtPowerInformation(16, None, 0, ctypes.byref(state),
+                                                              ctypes.sizeof(state))
+            if r == 0 and state.value & 0x2:      # ES_DISPLAY_REQUIRED: a video player keeps the screen on
+                return True
+        except Exception:
+            pass
+        try:
+            user32 = ctypes.windll.user32
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            buf = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, buf, 64)
+            if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                return False
+            r = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+            user32.MonitorFromWindow.restype = wintypes.HANDLE
+
+            class MI(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+            mi = MI()
+            mi.cbSize = ctypes.sizeof(MI)
+            hmon = user32.MonitorFromWindow(hwnd, 2)
+            if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                return False
+            m = mi.rcMonitor
+            return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+        except Exception:
+            return False
+
+    @staticmethod
     def click_through(win):
         """Makes a Tk toplevel ignore the mouse and stay out of Alt+Tab."""
         if not IS_WIN:
@@ -489,8 +549,10 @@ class Cover:
                 big.pack()
                 tk.Label(box, text=title, bg="#000000", fg=p["muted"],
                          font=(self.app.font, 26, "bold")).pack(pady=(14, 0))
-                tk.Label(box, text=body, bg="#000000", fg="#475569", font=(self.app.font, 14),
-                         wraplength=min(720, int(m["w"] * 0.7)), justify="center").pack(pady=(10, 0))
+                body_lab = tk.Label(box, text=body, bg="#000000", fg="#64748b", font=(self.app.font, 15),
+                                    wraplength=min(720, int(m["w"] * 0.7)), justify="center")
+                body_lab.pack(pady=(10, 0))
+                self.labels["body"] = body_lab
                 if button:
                     text, cmd = button
                     b = tk.Label(box, text=text, bg="#1e293b", fg=p["muted"], font=(self.app.font, 12),
@@ -512,6 +574,14 @@ class Cover:
                 pass
         if step < 15:
             self.app.root.after(200, lambda: self._fade(step + 1))   # 3-second fade to dark
+
+    def set_body(self, text):
+        lab = self.labels.get("body")
+        if lab is not None and lab.cget("text") != text:
+            try:
+                lab.configure(text=text)
+            except tk.TclError:
+                pass
 
     def set_big(self, text):
         lab = self.labels.get("big")
@@ -638,6 +708,42 @@ class Bar(tk.Canvas):
             self.create_rectangle(0, 1, max(6, int(w * self.frac)), 9, fill=self.color, outline="")
 
 
+class WeekChart(tk.Canvas):
+    """Seven bars: screen time per day, today on the right."""
+
+    def __init__(self, parent, bg, font):
+        super().__init__(parent, height=96, bg=bg, highlightthickness=0)
+        self.values, self.labels, self.limit, self.font = [0] * 7, [""] * 7, 0, font
+        self.bind("<Configure>", lambda e: self.draw())
+
+    def set(self, values, labels, limit):
+        if (values, labels, limit) != (self.values, self.labels, self.limit):
+            self.values, self.labels, self.limit = values, labels, limit
+            self.draw()
+
+    def draw(self):
+        p = PALETTE
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 50:
+            return
+        chart_h = h - 22
+        mx = max([self.limit, 3600] + list(self.values))
+        slot = w / 7.0
+        bw = min(slot * 0.45, 34)
+        if self.limit:
+            y = chart_h - chart_h * self.limit / mx
+            self.create_line(0, y, w, y, fill="#6b3a46", dash=(4, 3))
+        for i, v in enumerate(self.values):
+            x = slot * i + slot / 2
+            bh = max(3, chart_h * v / mx)
+            over = self.limit and v >= self.limit
+            color = p["rose"] if over else p["teal"] if i == 6 else "#2b6f6a"
+            self.create_rectangle(x - bw / 2, chart_h - bh, x + bw / 2, chart_h, fill=color, outline="")
+            self.create_text(x, h - 9, text=self.labels[i], fill=p["text"] if i == 6 else p["faint"],
+                             font=(self.font, 9))
+
+
 class ScrollPage(tk.Frame):
     """A page that scrolls only when the window is too small for its content."""
 
@@ -674,7 +780,9 @@ class App:
         self.selftest = selftest
         self.settings = load_json("settings.json", DEFAULTS)
         self.state = load_json("state.json", {"day": "", "usage": 0.0, "em_night": "", "em_count": 0,
-                                              "em_until": 0.0, "warned_limit": ""})
+                                              "em_until": 0.0, "warned_limit": "", "history": {},
+                                              "pomo_focus": 0.0, "pomo_phase": 0, "pomo_break_ends": 0.0,
+                                              "pomo_long": False})
         self.root = tk.Tk()
         self.root.withdraw()
         self.font = "Segoe UI" if IS_WIN else "DejaVu Sans"
@@ -684,6 +792,12 @@ class App:
         self.engine = ColorEngine(self.root)
         self.cover = Cover(self)
         self.pomo = Pomodoro()
+        # Resume where it was: restarting the app must not skip a break
+        self.pomo.focus = float(self.state.get("pomo_focus", 0.0))
+        self.pomo.phase = int(self.state.get("pomo_phase", 0))
+        if float(self.state.get("pomo_break_ends", 0.0)) > time.time():
+            self.pomo.break_ends = float(self.state["pomo_break_ends"])
+            self.pomo.long_break = bool(self.state.get("pomo_long", False))
         self.last_tick = time.time()
         self.last_save = 0.0
         self.call_pause_until = 0.0
@@ -771,10 +885,17 @@ class App:
         dt_s = min(max(now - self.last_tick, 0), 5)
         self.last_tick = now
         if self.state["day"] != self.today():
+            if self.state["day"] and self.state["usage"] > 0:
+                hist = self.state.setdefault("history", {})
+                hist[self.state["day"]] = self.state["usage"]
+                for k in sorted(hist)[:-30]:
+                    del hist[k]
             self.state.update(day=self.today(), usage=0.0)
             self._save_state()
 
         idle = Win.idle_seconds()
+        if Win.watching():
+            idle = 0.0          # watching a video or a full-screen app counts as using the computer
         active = idle < ACTIVE_IDLE_S
         bedtime = self.bedtime_now() and now >= self.state["em_until"]
         limit = self.limit_reached()
@@ -792,8 +913,11 @@ class App:
             self.notify("Break in 1 minute", "A 15-minute break is next." if self.pomo.phase == 1
                         else "A 5-minute break is next.")
         elif ev == "start":
+            self._save_state()
             self.notify("Break time", "The screen goes dark for "
                         + ("15 minutes." if self.pomo.long_break else "5 minutes."))
+        elif ev == "end":
+            self._save_state()
 
         # ten-minute warning before the daily limit
         lim = self.settings["limit_min"]
@@ -815,12 +939,13 @@ class App:
                             "It opens again tomorrow. Rest your eyes.")
             self.cover.set_big(fmt_duration(self.state["usage"]))
         elif self.pomo.on_break(now) and not calling:
-            self.cover.show("break", "Long break" if self.pomo.long_break else "Short break",
-                            "Two focus sessions done. Stand up, walk, drink water, look out of the window."
-                            if self.pomo.long_break else
-                            "Look away from the screen and rest your eyes on something far away.")
             left = int(self.pomo.break_ends - now + 0.999)
+            total = LONG_BREAK_S if self.pomo.long_break else SHORT_BREAK_S
+            tips = LONG_TIPS if self.pomo.long_break else SHORT_TIPS
+            tip = tips[int(max(0, total - left) // 20) % len(tips)]
+            self.cover.show("break", "Long break" if self.pomo.long_break else "Short break", tip)
             self.cover.set_big(f"{left // 60}:{left % 60:02d}")
+            self.cover.set_body(tip)
         else:
             self.cover.hide()
         if self.cover.wins:
@@ -847,6 +972,8 @@ class App:
         self.notify("Emergency use", f"You can use the computer for {EMERGENCY_S // 60} minutes.")
 
     def _save_state(self):
+        self.state.update(pomo_focus=self.pomo.focus, pomo_phase=self.pomo.phase,
+                          pomo_break_ends=self.pomo.break_ends, pomo_long=self.pomo.long_break)
         save_json("state.json", self.state)
         self.last_save = time.time()
 
@@ -1139,6 +1266,13 @@ class App:
         self.limit_seg = Segmented(lr, [(0, "Off"), (120, "2 h"), (180, "3 h"), (240, "4 h")],
                                    self.settings["limit_min"], self._set_limit, f, compact=True)
         self.limit_seg.pack(side="right")
+        wk = tk.Frame(u, bg=p["surface"])
+        wk.pack(fill="x", pady=(18, 0))
+        self.label(wk, "Last 7 days", 10, p["muted"]).pack(side="left")
+        self.week_avg = self.label(wk, "", 10, p["text"])
+        self.week_avg.pack(side="right")
+        self.week = WeekChart(u, p["surface"], f)
+        self.week.pack(fill="x", pady=(6, 0))
 
         self.tiles_box = tk.Frame(body, bg=p["bg"])
         self.tiles_box.pack(fill="x", padx=28, pady=(14, 24))
@@ -1385,6 +1519,17 @@ class App:
                                   else f"{fmt_duration(lim * 60 - used)} left",
                                   fg=p["rose"] if reached else p["teal"])
         self.limit_seg.set(lim, enabled=not reached)
+        hist = self.state.get("history", {})
+        vals, labs, have = [], [], []
+        for i in range(6, -1, -1):
+            d = dt.date.today() - dt.timedelta(days=i)
+            v = used if i == 0 else hist.get(d.isoformat())
+            vals.append(v or 0)
+            labs.append(d.strftime("%a")[:2])
+            if v is not None:
+                have.append(v)
+        self.week.set(vals, labs, lim * 60)
+        self.week_avg.configure(text="Average " + fmt_duration(sum(have) / len(have) if have else 0))
 
         # tiles
         self.tiles["filter"][1].configure(text="Off" if mode == "off" else f"{pct}%")
@@ -1457,6 +1602,10 @@ class App:
             w, h = self.root.winfo_width(), self.root.winfo_height()
             ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True).save(os.path.join(out_dir, name))
 
+        today = dt.date.today()
+        self.state["history"] = {(today - dt.timedelta(days=i)).isoformat(): s
+                                 for i, s in zip(range(1, 7), (7200, 11500, 9000, 12600, 5400, 10200))}
+        self.state["usage"] = 4300
         for size in ("1040x700", "800x560"):
             self.root.geometry(size + "+20+20")
             self.root.update()
@@ -1492,6 +1641,7 @@ class App:
         self.cover.hide()
         self.engine.restore()
         log.append("idle seconds: %.1f" % Win.idle_seconds())
+        log.append("watching (video/full screen): %s" % Win.watching())
         with open(os.path.join(out_dir, "selftest.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(log) + "\nOK\n")
         self.quitting = True

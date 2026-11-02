@@ -33,6 +33,16 @@ jobs:
           unzip -o "$best" -d project
           ver=$(grep -m1 versionName project/app/build.gradle | sed 's/.*"\(.*\)".*/\1/')
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Use the signing key from repository secrets, if one is set
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > project/app/signing.jks
+            echo "Using the signing key from secrets"
+          else
+            echo "No secret set: using the key inside the project zip"
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -42,6 +52,8 @@ jobs:
           gradle-version: '8.9'
       - name: Build APK
         working-directory: project
+        env:
+          KS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           gradle assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../EyeGuard.apk
