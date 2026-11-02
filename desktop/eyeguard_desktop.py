@@ -587,6 +587,37 @@ class Segmented(tk.Frame):
                           fg="#ffffff" if sel else (p["muted"] if enabled else "#3b4658"))
 
 
+class Slider(tk.Canvas):
+    """Flat slider: thin track, coloured fill, round knob."""
+
+    def __init__(self, parent, lo, hi, value, color, command, bg):
+        super().__init__(parent, height=26, bg=bg, highlightthickness=0, cursor="hand2")
+        self.lo, self.hi, self.value, self.color, self.command = lo, hi, value, color, command
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Button-1>", self._drag)
+        self.bind("<B1-Motion>", self._drag)
+
+    def _drag(self, e):
+        w = max(self.winfo_width() - 20, 1)
+        frac = min(1.0, max(0.0, (e.x - 10) / w))
+        v = int(round(self.lo + frac * (self.hi - self.lo)))
+        if v != self.value:
+            self.value = v
+            self.draw()
+            self.command(v)
+
+    def draw(self):
+        self.delete("all")
+        w = self.winfo_width()
+        if w < 24:
+            return
+        frac = (self.value - self.lo) / float(self.hi - self.lo)
+        x = 10 + frac * (w - 20)
+        self.create_line(10, 13, w - 10, 13, fill="#334155", width=4, capstyle="round")
+        self.create_line(10, 13, x, 13, fill=self.color, width=4, capstyle="round")
+        self.create_oval(x - 9, 4, x + 9, 22, fill=self.color, outline="")
+
+
 class Bar(tk.Canvas):
     def __init__(self, parent, bg):
         super().__init__(parent, height=10, bg=bg, highlightthickness=0)
@@ -1046,10 +1077,12 @@ class App:
                 trailing(head).pack(side="right")
         return inner
 
-    def label(self, parent, text="", size=10, color=None, bold=False, bg=None):
+    def label(self, parent, text="", size=10, color=None, bold=False, bg=None, wrap=False):
         p = PALETTE
         lab = tk.Label(parent, text=text, bg=bg or p["surface"], fg=color or p["muted"],
                        font=(self.font, size, "bold" if bold else "normal"), anchor="w", justify="left")
+        if wrap:   # only for labels packed with fill="x", whose width comes from the parent
+            lab.bind("<Configure>", lambda e: lab.configure(wraplength=max(160, e.width)))
         return lab
 
     def slider(self, parent, text, key, lo, hi, style, color):
@@ -1061,17 +1094,13 @@ class App:
         self.label(top, text, 11, p["text"]).pack(side="left")
         val = self.label(top, "", 11, color, bold=True)
         val.pack(side="right")
-        var = tk.DoubleVar(value=self.settings[key])
+        val.configure(text=f"{self.settings[key]}%")
 
-        def changed(_=None):
-            v = int(round(var.get()))
+        def changed(v):
             val.configure(text=f"{v}%")
-            if v != self.settings[key]:
-                self.set(key, v)
+            self.set(key, v)
 
-        s = ttk.Scale(box, from_=lo, to=hi, variable=var, style=style, command=changed)
-        s.pack(fill="x", pady=(8, 0))
-        changed()
+        Slider(box, lo, hi, self.settings[key], color, changed, p["surface"]).pack(fill="x", pady=(6, 0))
         return box
 
     # ---- pages ----
@@ -1090,7 +1119,8 @@ class App:
         self.hero_title = tk.Label(hin, text="", bg="#134e4a", fg="#ffffff", font=(f, 24, "bold"), anchor="w")
         self.hero_title.pack(anchor="w", pady=(4, 0))
         self.hero_sub = tk.Label(hin, text="", bg="#134e4a", fg="#ccfbf1", font=(f, 11), anchor="w", justify="left")
-        self.hero_sub.pack(anchor="w")
+        self.hero_sub.pack(fill="x")
+        self.hero_sub.bind("<Configure>", lambda e: self.hero_sub.configure(wraplength=max(160, e.width)))
 
         u = self.card(body, "Screen time today", None, p["teal"])
         row = tk.Frame(u, bg=p["surface"])
@@ -1179,7 +1209,7 @@ class App:
         self.dim_toggle.pack(side="right")
         self.label(c, "Flicker-free dimming: keep your monitor's own brightness high and darken with Extra dim. "
                       "The backlight then never drops into the low range where many screens flicker.",
-                   9, p["faint"]).pack(fill="x", pady=(12, 0))
+                   9, p["faint"], wrap=True).pack(fill="x", pady=(12, 0))
 
         loc = self.card(body, "Location", "Used to find sunset and sunrise.", p["teal"])
         self.sun_label = self.label(loc, "", 11, p["text"])
@@ -1241,7 +1271,7 @@ class App:
                      "A notification comes one minute before each break.",
                      "The dark screen covers every monitor and fades in over three seconds.",
                      "Being away for 5 minutes counts as the short break, for 15 minutes as the long break."):
-            self.label(info, "•  " + line, 10, p["muted"]).pack(fill="x", pady=(6, 0))
+            self.label(info, "•  " + line, 10, p["muted"], wrap=True).pack(fill="x", pady=(6, 0))
 
     def _page_bedtime(self, body):
         p, f = PALETTE, self.font
@@ -1267,7 +1297,7 @@ class App:
         self.label(tr, "Bedtime screen", 12, p["text"], bold=True).pack(side="left")
         self.bed_toggle = Toggle(tr, self.settings["bedtime_on"], self._set_bedtime_on, p["surface"])
         self.bed_toggle.pack(side="right")
-        self.bed_note = self.label(c, "", 10, p["faint"])
+        self.bed_note = self.label(c, "", 10, p["faint"], wrap=True)
         self.bed_note.pack(fill="x", pady=(10, 0))
 
     def _set_bed_time(self, key, var):
@@ -1298,7 +1328,7 @@ class App:
         texts.pack(side="left", fill="x", expand=True)
         self.label(texts, "Start with Windows", 12, p["text"], bold=True).pack(anchor="w")
         self.label(texts, "Eye Guard starts in the tray when you sign in, so breaks and limits always run.",
-                   10, p["muted"]).pack(anchor="w")
+                   10, p["muted"], wrap=True).pack(fill="x")
         Toggle(r, self.settings["autostart"], lambda v: self.set("autostart", v), p["surface"]).pack(side="right")
 
         e = self.card(body, "Colour engine", "Auto uses the graphics card's gamma for a true colour change. "
@@ -1306,13 +1336,13 @@ class App:
         self.engine_seg = Segmented(e, [("auto", "Auto (gamma)"), ("overlay", "Overlay")], self.settings["engine"],
                                     lambda v: self.set("engine", v), f)
         self.engine_seg.pack(fill="x", pady=(12, 0))
-        self.engine_label2 = self.label(e, "", 10, p["faint"])
+        self.engine_label2 = self.label(e, "", 10, p["faint"], wrap=True)
         self.engine_label2.pack(fill="x", pady=(10, 0))
 
         a = self.card(body, "About", None, p["muted"])
         self.label(a, f"{APP_NAME} {VERSION} for Windows. Closing the window keeps it running in the tray "
                       "(bottom-right, next to the clock). Quit from the tray icon; quitting is not possible "
-                      "during a break, the daily limit or bedtime.", 10, p["muted"]).pack(fill="x", pady=(8, 0))
+                      "during a break, the daily limit or bedtime.", 10, p["muted"], wrap=True).pack(fill="x", pady=(8, 0))
 
     # ---- refresh ----
 
@@ -1361,7 +1391,7 @@ class App:
         self.tiles["dim"][1].configure(text=f"{self.settings['dim']}%" if self.settings["dim"] else "Off")
         on_break = self.pomo.on_break(now)
         focus_left = max(0, FOCUS_S - self.pomo.focus)
-        self.tiles["break"][1].configure(text="Now" if on_break else f"{int(focus_left // 60) + 1} min")
+        self.tiles["break"][1].configure(text="Now" if on_break else f"{math.ceil(focus_left / 60)} min")
         self.tiles["bed"][1].configure(text=hhmm(self.settings["bed_start"]) if self.settings["bedtime_on"] else "Off")
 
         # filter page
@@ -1390,7 +1420,7 @@ class App:
             total = LONG_BREAK_S if self.pomo.long_break else SHORT_BREAK_S
             self.pomo_bar.set(1 - left / total, p["indigo"])
         else:
-            self.pomo_status.configure(text=f"Next break in {int(focus_left // 60) + 1} min")
+            self.pomo_status.configure(text=f"Next break in {math.ceil(focus_left / 60)} min")
             self.pomo_sub.configure(text="Then a long break (15 min)" if self.pomo.phase == 1
                                     else "Then a short break (5 min)")
             self.pomo_bar.set(self.pomo.focus / FOCUS_S, p["teal"])
@@ -1437,18 +1467,30 @@ class App:
         log.append(f"monitors: {mons}")
         self.engine.apply(0.6, 0.0, "Candle", "auto", force=True)
         log.append("auto engine: " + self.engine.status)
-        self.engine.apply(0.6, 0.2, "Candle", "overlay", force=True)
-        self.root.update()
-        log.append("overlay engine: " + self.engine.status)
-        self.engine.restore()
-        self.cover.show("break", "Short break", "Look away from the screen and rest your eyes.")
-        self.cover.set_big("4:59")
-        for _ in range(20):
+        # Overlay engine, driven through the normal loop (settings changed in memory only)
+        saved = dict(self.settings)
+        self.settings.update(filter_mode="always", engine="overlay", strength=60, dim=20, dim_night_only=False)
+        self.show_page("filter")
+        for _ in range(15):
             self.root.update()
             time.sleep(0.2)
+        log.append("overlay engine: " + self.engine.status)
+        if ImageGrab is not None:
+            ImageGrab.grab(all_screens=True).save(os.path.join(out_dir, "overlay.png"))
+        self.settings.clear()
+        self.settings.update(saved)
+        # A real short break: the loop shows the dark cover on every monitor
+        self.pomo.break_ends = time.time() + SHORT_BREAK_S
+        self.pomo.long_break = False
+        for _ in range(25):
+            self.root.update()
+            time.sleep(0.2)
+        log.append(f"cover windows: {len(self.cover.wins)} (kind={self.cover.kind})")
         if ImageGrab is not None:
             ImageGrab.grab(all_screens=True).save(os.path.join(out_dir, "cover.png"))
+        self.pomo.cancel()
         self.cover.hide()
+        self.engine.restore()
         log.append("idle seconds: %.1f" % Win.idle_seconds())
         with open(os.path.join(out_dir, "selftest.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(log) + "\nOK\n")
