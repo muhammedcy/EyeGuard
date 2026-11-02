@@ -23,7 +23,7 @@ except ImportError:  # lets the pure logic be tested without a display
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "Eye Guard"
-VERSION = "1.1"
+VERSION = "1.2"
 
 if IS_WIN:
     import ctypes
@@ -708,42 +708,6 @@ class Bar(tk.Canvas):
             self.create_rectangle(0, 1, max(6, int(w * self.frac)), 9, fill=self.color, outline="")
 
 
-class WeekChart(tk.Canvas):
-    """Seven bars: screen time per day, today on the right."""
-
-    def __init__(self, parent, bg, font):
-        super().__init__(parent, height=96, bg=bg, highlightthickness=0)
-        self.values, self.labels, self.limit, self.font = [0] * 7, [""] * 7, 0, font
-        self.bind("<Configure>", lambda e: self.draw())
-
-    def set(self, values, labels, limit):
-        if (values, labels, limit) != (self.values, self.labels, self.limit):
-            self.values, self.labels, self.limit = values, labels, limit
-            self.draw()
-
-    def draw(self):
-        p = PALETTE
-        self.delete("all")
-        w, h = self.winfo_width(), self.winfo_height()
-        if w < 50:
-            return
-        chart_h = h - 22
-        mx = max([self.limit, 3600] + list(self.values))
-        slot = w / 7.0
-        bw = min(slot * 0.45, 34)
-        if self.limit:
-            y = chart_h - chart_h * self.limit / mx
-            self.create_line(0, y, w, y, fill="#6b3a46", dash=(4, 3))
-        for i, v in enumerate(self.values):
-            x = slot * i + slot / 2
-            bh = max(3, chart_h * v / mx)
-            over = self.limit and v >= self.limit
-            color = p["rose"] if over else p["teal"] if i == 6 else "#2b6f6a"
-            self.create_rectangle(x - bw / 2, chart_h - bh, x + bw / 2, chart_h, fill=color, outline="")
-            self.create_text(x, h - 9, text=self.labels[i], fill=p["text"] if i == 6 else p["faint"],
-                             font=(self.font, 9))
-
-
 class ScrollPage(tk.Frame):
     """A page that scrolls only when the window is too small for its content."""
 
@@ -1266,13 +1230,6 @@ class App:
         self.limit_seg = Segmented(lr, [(0, "Off"), (120, "2 h"), (180, "3 h"), (240, "4 h")],
                                    self.settings["limit_min"], self._set_limit, f, compact=True)
         self.limit_seg.pack(side="right")
-        wk = tk.Frame(u, bg=p["surface"])
-        wk.pack(fill="x", pady=(18, 0))
-        self.label(wk, "Last 7 days", 10, p["muted"]).pack(side="left")
-        self.week_avg = self.label(wk, "", 10, p["text"])
-        self.week_avg.pack(side="right")
-        self.week = WeekChart(u, p["surface"], f)
-        self.week.pack(fill="x", pady=(6, 0))
 
         self.tiles_box = tk.Frame(body, bg=p["bg"])
         self.tiles_box.pack(fill="x", padx=28, pady=(14, 24))
@@ -1519,17 +1476,6 @@ class App:
                                   else f"{fmt_duration(lim * 60 - used)} left",
                                   fg=p["rose"] if reached else p["teal"])
         self.limit_seg.set(lim, enabled=not reached)
-        hist = self.state.get("history", {})
-        vals, labs, have = [], [], []
-        for i in range(6, -1, -1):
-            d = dt.date.today() - dt.timedelta(days=i)
-            v = used if i == 0 else hist.get(d.isoformat())
-            vals.append(v or 0)
-            labs.append(d.strftime("%a")[:2])
-            if v is not None:
-                have.append(v)
-        self.week.set(vals, labs, lim * 60)
-        self.week_avg.configure(text="Average " + fmt_duration(sum(have) / len(have) if have else 0))
 
         # tiles
         self.tiles["filter"][1].configure(text="Off" if mode == "off" else f"{pct}%")
@@ -1602,10 +1548,6 @@ class App:
             w, h = self.root.winfo_width(), self.root.winfo_height()
             ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True).save(os.path.join(out_dir, name))
 
-        today = dt.date.today()
-        self.state["history"] = {(today - dt.timedelta(days=i)).isoformat(): s
-                                 for i, s in zip(range(1, 7), (7200, 11500, 9000, 12600, 5400, 10200))}
-        self.state["usage"] = 4300
         for size in ("1040x700", "800x560"):
             self.root.geometry(size + "+20+20")
             self.root.update()
