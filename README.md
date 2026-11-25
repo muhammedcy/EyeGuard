@@ -1,7 +1,8 @@
 # Eye Guard
 
 Eye protection for Android and Windows: blue light filter that follows sunset, extra dimming,
-flicker protection, Pomodoro breaks with a dark screen (25 + 5, 25 + 15), a daily screen-time limit,
+flicker protection, dark-screen breaks (Android: Pomodoro 25 + 5, 25 + 15; Windows: 1 minute every 20 minutes),
+a daily screen-time limit,
 a bedtime screen, a usage counter and eye exercises during breaks.
 Nothing leaves the device: neither app uses the internet.
 

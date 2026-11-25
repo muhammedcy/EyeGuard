@@ -1,6 +1,6 @@
 """
 Eye Guard for Windows
-Blue light filter on every monitor, extra dimming, Pomodoro breaks with a dark screen,
+Blue light filter on every monitor, extra dimming, a 1-minute dark-screen rest every 20 minutes,
 a daily screen-time limit, a bedtime screen and a usage counter.
 
 Single file. Built into EyeGuard.exe with PyInstaller (see .github/workflows/desktop-build.yml).
@@ -23,7 +23,7 @@ except ImportError:  # lets the pure logic be tested without a display
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "Eye Guard"
-VERSION = "1.2"
+VERSION = "1.3"
 
 if IS_WIN:
     import ctypes
@@ -34,16 +34,13 @@ if IS_WIN:
 # Constants
 # ---------------------------------------------------------------------------
 
-FOCUS_S = 25 * 60          # Pomodoro focus block
-SHORT_BREAK_S = 5 * 60
-LONG_BREAK_S = 15 * 60
+FOCUS_S = 20 * 60          # use time between rests
+BREAK_S = 60               # the screen goes dark for 1 minute
 ACTIVE_IDLE_S = 60         # no input for longer than this = not using the computer
-EMERGENCY_S = 10 * 60      # bedtime emergency use
-EMERGENCY_PER_NIGHT = 2
 
 DEFAULT_LAT, DEFAULT_LON = 9.5624, 44.0770   # Hargeisa
 
-# Eye exercises shown during breaks, a new one every 20 seconds
+# Eye exercises shown during the rest, a new one every 20 seconds
 SHORT_TIPS = [
     "Look at something at least 6 metres away.",
     "Blink slowly 10 times.",
@@ -52,14 +49,6 @@ SHORT_TIPS = [
     "Look left, then right, slowly. Repeat 5 times.",
     "Roll your eyes in a slow circle, both ways.",
     "Focus on your thumb up close, then on something far away. Repeat 5 times.",
-]
-LONG_TIPS = [
-    "Stand up and stretch your neck and shoulders.",
-    "Drink a glass of water.",
-    "Walk around for a few minutes.",
-    "Look out of a window, as far as you can see.",
-    "Close your eyes and breathe slowly.",
-    "Blink slowly 10 times, then look far away.",
 ]
 
 # Filter colours as gamma white points (r, g, b multipliers at full strength)
@@ -183,17 +172,14 @@ def hhmm(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-class Pomodoro:
-    """25 focus -> 5 break -> 25 focus -> 15 break -> repeat. Idle time counts as rest."""
+class BreakTimer:
+    """Every 20 minutes of use, a 1-minute rest. Being away for a minute counts as the rest."""
 
     def __init__(self):
         self.focus = 0.0
-        self.phase = 0              # 0: next break short, 1: next break long
-        self.break_ends = 0.0       # epoch seconds, 0 = no break
-        self.long_break = False
+        self.break_ends = 0.0       # epoch seconds, 0 = no rest running
         self.warned = False
-        self._rested_short = False
-        self._rested_long = False
+        self._rested = False
 
     def on_break(self, now):
         return self.break_ends > now
@@ -205,17 +191,11 @@ class Pomodoro:
                 self.break_ends = 0.0
                 return "end"
             return None
-        # idle periods count as rest
-        if idle_s >= LONG_BREAK_S and not self._rested_long:
-            self._rested_long = self._rested_short = True
-            self.focus, self.phase, self.warned = 0.0, 0, False
-        elif idle_s >= SHORT_BREAK_S and not self._rested_short:
-            self._rested_short = True
+        if idle_s >= BREAK_S and not self._rested:
+            self._rested = True
             self.focus, self.warned = 0.0, False
-            if self.phase == 0:
-                self.phase = 1
         if idle_s < ACTIVE_IDLE_S:
-            self._rested_short = self._rested_long = False
+            self._rested = False
         if blocked or not active:
             return None
         self.focus += dt_s
@@ -223,9 +203,7 @@ class Pomodoro:
             self.warned = True
             return "warn"
         if self.focus >= FOCUS_S:
-            self.long_break = self.phase == 1
-            self.break_ends = now + (LONG_BREAK_S if self.long_break else SHORT_BREAK_S)
-            self.phase = 0 if self.long_break else 1
+            self.break_ends = now + BREAK_S
             self.focus, self.warned = 0.0, False
             return "start"
         return None
@@ -755,13 +733,11 @@ class App:
         self._set_icon()
         self.engine = ColorEngine(self.root)
         self.cover = Cover(self)
-        self.pomo = Pomodoro()
+        self.pomo = BreakTimer()
         # Resume where it was: restarting the app must not skip a break
         self.pomo.focus = float(self.state.get("pomo_focus", 0.0))
-        self.pomo.phase = int(self.state.get("pomo_phase", 0))
         if float(self.state.get("pomo_break_ends", 0.0)) > time.time():
             self.pomo.break_ends = float(self.state["pomo_break_ends"])
-            self.pomo.long_break = bool(self.state.get("pomo_long", False))
         self.last_tick = time.time()
         self.last_save = 0.0
         self.call_pause_until = 0.0
@@ -826,10 +802,6 @@ class App:
         return self.settings["bedtime_on"] and in_window(self.settings["bed_start"], self.settings["bed_end"],
                                                          int(self.now_min()))
 
-    def emergencies_left(self):
-        used = self.state["em_count"] if self.state["em_night"] == self.night_key() else 0
-        return EMERGENCY_PER_NIGHT - used
-
     def limit_reached(self):
         lim = self.settings["limit_min"]
         return lim > 0 and self.state["usage"] >= lim * 60
@@ -861,7 +833,7 @@ class App:
         if Win.watching():
             idle = 0.0          # watching a video or a full-screen app counts as using the computer
         active = idle < ACTIVE_IDLE_S
-        bedtime = self.bedtime_now() and now >= self.state["em_until"]
+        bedtime = self.bedtime_now()
         limit = self.limit_reached()
         calling = now < self.call_pause_until
 
@@ -871,15 +843,13 @@ class App:
             if now - self.last_save > 15:
                 self._save_state()
 
-        # Pomodoro
+        # 20-minute use / 1-minute rest
         ev = self.pomo.tick(now, dt_s, active, idle, blocked=bedtime or limit)
         if ev == "warn":
-            self.notify("Break in 1 minute", "A 15-minute break is next." if self.pomo.phase == 1
-                        else "A 5-minute break is next.")
+            self.notify("Rest in 1 minute", "The screen goes dark for 1 minute.")
         elif ev == "start":
             self._save_state()
-            self.notify("Break time", "The screen goes dark for "
-                        + ("15 minutes." if self.pomo.long_break else "5 minutes."))
+            self.notify("Rest your eyes", "The screen is dark for 1 minute.")
         elif ev == "end":
             self._save_state()
 
@@ -892,10 +862,8 @@ class App:
 
         # covers: bedtime > daily limit > break
         if bedtime:
-            left = self.emergencies_left()
-            btn = (f"Emergency: use {EMERGENCY_S // 60} min ({left} left)", self.use_emergency) if left > 0 else None
             self.cover.show("bedtime", "Bedtime",
-                            f"Your computer is resting until {hhmm(self.settings['bed_end'])}. Sleep well.", btn)
+                            f"Your computer is resting until {hhmm(self.settings['bed_end'])}. Sleep well.")
             self.cover.set_big(hhmm(self.now_min()))
         elif limit:
             self.cover.show("limit", "Daily limit reached",
@@ -904,10 +872,8 @@ class App:
             self.cover.set_big(fmt_duration(self.state["usage"]))
         elif self.pomo.on_break(now) and not calling:
             left = int(self.pomo.break_ends - now + 0.999)
-            total = LONG_BREAK_S if self.pomo.long_break else SHORT_BREAK_S
-            tips = LONG_TIPS if self.pomo.long_break else SHORT_TIPS
-            tip = tips[int(max(0, total - left) // 20) % len(tips)]
-            self.cover.show("break", "Long break" if self.pomo.long_break else "Short break", tip)
+            tip = SHORT_TIPS[int(max(0, BREAK_S - left) // 20) % len(SHORT_TIPS)]
+            self.cover.show("break", "Rest your eyes", tip)
             self.cover.set_big(f"{left // 60}:{left % 60:02d}")
             self.cover.set_body(tip)
         else:
@@ -925,19 +891,8 @@ class App:
         if self.root.state() != "withdrawn":
             self.refresh()
 
-    def use_emergency(self):
-        if self.emergencies_left() <= 0:
-            return
-        nk = self.night_key()
-        used = self.state["em_count"] if self.state["em_night"] == nk else 0
-        self.state.update(em_night=nk, em_count=used + 1, em_until=time.time() + EMERGENCY_S)
-        self._save_state()
-        self.cover.hide()
-        self.notify("Emergency use", f"You can use the computer for {EMERGENCY_S // 60} minutes.")
-
     def _save_state(self):
-        self.state.update(pomo_focus=self.pomo.focus, pomo_phase=self.pomo.phase,
-                          pomo_break_ends=self.pomo.break_ends, pomo_long=self.pomo.long_break)
+        self.state.update(pomo_focus=self.pomo.focus, pomo_break_ends=self.pomo.break_ends)
         save_json("state.json", self.state)
         self.last_save = time.time()
 
@@ -1335,16 +1290,16 @@ class App:
 
     def _page_breaks(self, body):
         p, f = PALETTE, self.font
-        self.title(body, "Pomodoro breaks",
-                   "25 minutes of use, then a break. The screen goes dark and breaks cannot be skipped.")
+        self.title(body, "Eye breaks",
+                   "Every 20 minutes of use, the screen goes dark for 1 minute. It cannot be skipped.")
         c = self.card(body)
         steps = tk.Frame(c, bg=p["surface"])
         steps.pack(fill="x")
         self.steps = []
-        for i, (num, word) in enumerate((("25", "focus"), ("5", "break"), ("25", "focus"), ("15", "break"))):
+        for i, (num, word) in enumerate((("20", "minutes of use"), ("1", "minute of rest"))):
             steps.columnconfigure(i, weight=1, uniform="st")
             box = tk.Frame(steps, bg=p["field"], highlightthickness=2, highlightbackground=p["field"])
-            box.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 5, 0 if i == 3 else 5))
+            box.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 5, 0 if i == 1 else 5))
             tk.Label(box, text=num, bg=p["field"], fg=p["text"], font=(f, 20, "bold")).pack(pady=(10, 0))
             tk.Label(box, text=word, bg=p["field"], fg=p["muted"], font=(f, 10)).pack(pady=(0, 10))
             self.steps.append(box)
@@ -1358,10 +1313,10 @@ class App:
         self.pomo_bar.pack(fill="x", pady=(12, 0))
 
         info = self.card(body, "How it works", None, p["muted"])
-        for line in ("Only time you are actively using the computer counts as focus time.",
-                     "A notification comes one minute before each break.",
-                     "The dark screen covers every monitor and fades in over three seconds.",
-                     "Being away for 5 minutes counts as the short break, for 15 minutes as the long break."):
+        for line in ("Only time you are using the computer counts. Watching a video or a full-screen app counts too.",
+                     "A notification comes one minute before each rest.",
+                     "The dark screen covers every monitor and shows a short eye exercise.",
+                     "Being away from the computer for 1 minute counts as the rest."):
             self.label(info, "•  " + line, 10, p["muted"], wrap=True).pack(fill="x", pady=(6, 0))
 
     def _page_bedtime(self, body):
@@ -1501,19 +1456,17 @@ class App:
         self.engine_seg.set(self.settings["engine"])
 
         # breaks page
-        step = (3 if self.pomo.long_break else 1) if on_break else (0 if self.pomo.phase == 0 else 2)
+        step = 1 if on_break else 0
         for i, box in enumerate(self.steps):
             box.configure(highlightbackground=p["teal"] if i == step else p["field"])
         if on_break:
             left = int(self.pomo.break_ends - now)
-            self.pomo_status.configure(text=f"Break · {left // 60}:{left % 60:02d} left")
-            self.pomo_sub.configure(text="Long break (15 min)" if self.pomo.long_break else "Short break (5 min)")
-            total = LONG_BREAK_S if self.pomo.long_break else SHORT_BREAK_S
-            self.pomo_bar.set(1 - left / total, p["indigo"])
+            self.pomo_status.configure(text=f"Resting · {left // 60}:{left % 60:02d} left")
+            self.pomo_sub.configure(text="Look away from the screen")
+            self.pomo_bar.set(1 - left / BREAK_S, p["indigo"])
         else:
-            self.pomo_status.configure(text=f"Next break in {math.ceil(focus_left / 60)} min")
-            self.pomo_sub.configure(text="Then a long break (15 min)" if self.pomo.phase == 1
-                                    else "Then a short break (5 min)")
+            self.pomo_status.configure(text=f"Next rest in {math.ceil(focus_left / 60)} min")
+            self.pomo_sub.configure(text="Then the screen goes dark for 1 minute")
             self.pomo_bar.set(self.pomo.focus / FOCUS_S, p["teal"])
 
         # bedtime page
@@ -1523,8 +1476,7 @@ class App:
                 var.set(hhmm(self.settings[key]))
             cb.configure(state="disabled" if locked else "readonly")
         self.bed_toggle.set(self.settings["bedtime_on"])
-        self.bed_note.configure(text=f"\"Emergency\" gives {EMERGENCY_S // 60} minutes of use, "
-                                     f"{EMERGENCY_PER_NIGHT} times a night. Times cannot be changed during bedtime.")
+        self.bed_note.configure(text="There is no emergency exit. Times cannot be changed during bedtime.")
 
     # ---------------- self-test (runs on the GitHub Windows build machine) ----------------
 
@@ -1571,8 +1523,7 @@ class App:
         self.settings.clear()
         self.settings.update(saved)
         # A real short break: the loop shows the dark cover on every monitor
-        self.pomo.break_ends = time.time() + SHORT_BREAK_S
-        self.pomo.long_break = False
+        self.pomo.break_ends = time.time() + BREAK_S
         for _ in range(25):
             self.root.update()
             time.sleep(0.2)
