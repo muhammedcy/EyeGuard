@@ -1,0 +1,7 @@
+monitors: [{'x': 0, 'y': 0, 'w': 1024, 'h': 768, 'device': '\\\\.\\DISPLAY1', 'primary': True}]
+auto engine: Colour engine: gamma on 1 monitor
+overlay engine: Colour engine: overlay on 1 of 1 monitor
+cover windows: 1 (kind=break)
+idle seconds: 173.9
+watching (video/full screen): False
+OK
